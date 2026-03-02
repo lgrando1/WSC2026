@@ -14,12 +14,16 @@ globals [
   listover1                  ;; Lista invertida
   total                      ;; total de agentes na simulação
 
-  totalpredictorcomplex      ;; total de preditores complexos
+ ; totalpredictorcomplex      ;; total de preditores complexos
 
   feedbackcsv                ;; nome csv feedback (x)
   serietempcsv               ;; nome serie temporal csv (y)
 
   batt ;; para o relatorio
+
+  ;;;;;;;;;; NOVAS GLOBAIS (DATA-DRIVEN) ;;;;;;;;;;
+  battery-data-list          ;; A tabela inteira do CSV
+  max-flight-time            ;; Tamanho da tabela (limite de tempo)
 ]
 
 breed [complexes complex]
@@ -37,11 +41,14 @@ turtles-own [
   rewardefetivo   ;; contador intermediario - recarga efetiva
   reward2         ;; contador intermediario - efetivo
   _battery        ;; Include battery profile (10/11/2020)
-  _drone_usage    ;; perfil do uso dos drones
+ ; _drone_usage    ;; perfil do uso dos drones (MANTIDO APENAS P/ REGISTRO, NÃO USADO NO CALCULO NOVO)
   is_full         ;; se SOC > p2_up
   can_recharging  ;; se p2lw<SOC<p2up
   need_recharging ;; se SOC<p2lw
 
+  ;;;;;;;;;; NOVAS VARIAVEIS (DATA-DRIVEN) ;;;;;;;;;;
+  my-profile-index ;; 1=Novo, 2=Velho, 3=Pesado (Coluna do CSV)
+  flight-clock     ;; Quanto tempo estou voando desde a ultima recarga
 ]
 
 to setup
@@ -50,6 +57,22 @@ to setup
   set-default-shape turtles "airplane"
 
   file-close-all ; fechar qualquer arquivo aberto da ultila vez
+
+  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;CARREGAR DADOS REAIS ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+  ; Tenta carregar o arquivo CSV gerado anteriormente
+  ; Certifique-se que "battery_profiles_example.csv" esta na pasta
+  if file-exists? "battery_profiles_example.csv" [
+    set battery-data-list csv:from-file "battery_profiles_example.csv"
+    ; Remove o cabeçalho (primeira linha com nomes das colunas)
+    set battery-data-list but-first battery-data-list
+    ; Define o tempo maximo baseado nas linhas do arquivo
+    set max-flight-time length battery-data-list
+  ]
+
+  if not file-exists? "battery_profiles_example.csv" [
+    user-message "ERRO: Arquivo 'battery_profiles_example.csv' não encontrado. Gere os dados primeiro."
+    stop
+  ]
 
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;SETUP PYTHON ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -117,15 +140,12 @@ to setup
       set can_recharging false ;; se p2lw<SOC<p2up
       set need_recharging false ;; se SOC<p2lw
 
-    ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-    ;; Police 1 doesn have the safe mode, in this case was a pure El Farol model.;;
-    ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+      ;;;;;;;;;; CONFIGURAR PERFIL DATA-DRIVEN (Determinístico) ;;;;;;;;;;
+      set flight-clock 0 ; Todos começam com a bateria cheia
 
-      if Policy = 1
-        [
-            set P2_upperlimit 100
-            set P2_lowerlimit 0
-        ]
+      ; 1. Primeiro, assumimos que TODOS os drones são Novos (Padrão)
+      set my-profile-index 1
+      set color white
 
     ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
     ;; Police 0 Simpliest model - Don't use this variables;;
@@ -138,6 +158,25 @@ to setup
 
   ]
 
+  ;; 2. Calcula a quantidade EXATA de drones que serão afetados pela Heterogeneidade
+  let num-hetero round (drones * (Heterogeneity_% / 100))
+  let num-aged round (num-hetero * 0.75)  ; 75% dos problemáticos serão Velhos
+  let num-heavy (num-hetero - num-aged)   ; O resto será de Carga Pesada
+
+  ;; 3. Seleciona exatamente 'num-aged' drones brancos para virarem Velhos
+  ask n-of num-aged turtles with [my-profile-index = 1] [
+    set my-profile-index 2
+    set color orange
+  ]
+
+  ;; 4. Seleciona exatamente 'num-heavy' drones brancos restantes para virarem Pesados
+  ask n-of num-heavy turtles with [my-profile-index = 1] [
+    set my-profile-index 3
+    set color red
+  ]
+
+  draw-reference-curves  ;; <--- ADICIONE ISSO AQUI
+
   ;; start the clock
   reset-ticks
 end
@@ -145,94 +184,119 @@ end
 
 
 to go
-
-  ;Set drone_usage:::::::::::::::::::::::::::::::::
-  ask turtles
-    [
-      ;update drone usage
-      set _drone_usage random-normal ( Battery_consumption ) Battery_Consumption_SD
-      ;limit usage battery
-      if _drone_usage < 0 [set _drone_usage 0]
-      if _drone_usage > 100 [set _drone_usage 100]
-      ;kill the drones
-      if _battery < 0 [die]
-
-    ]
-  ;:::::::::::::::::::::::::::::::::::::::::::::::::::
-
+  ;; 1. Verifica o estado da bateria (is_full, need_recharging, etc)
   check_battety
-  ; Decision process attend?
 
+  ;; 2. Os drones decidem se QUEREM ir para a base (attend?)
+  ;; Baseado na Política (CT ou El Farol)
   battery_level
 
-  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+  ;; 3. VERIFICAÇÃO DE DEMANDA NO TICK ATUAL (Ponto Crítico para o Artigo)
+  ;; Contamos a "Intenção Coletiva" antes de qualquer movimento
+  let potential-demand count turtles with [attend?]
 
-  ; remove energy
-  ask turtles
-    [
-      set _battery _battery - _drone_usage
-    ]
+  ;; 4. Atualiza a bateria de quem está voando (Data-Driven CSV)
+  update-battery-data-driven
 
+  ;; 5. Execução do Movimento e Recarga
+  ask turtles [
+    ifelse attend? [
+      ;; TESTE DE SOBRECARGA EM TEMPO REAL
+      ;; Se a demanda total for menor ou igual ao limite, todos entram.
+      ;; Se for maior, o sistema sofre "Blackout" e ninguém carrega.
+      ifelse (potential-demand <= overcrowding-threshold1) [
 
+        move-to-empty-one-of bar-patches
 
-  ;; depending on their decision the turtles go to the bar or stay at home
-  ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+        ;; --- LÓGICA DE RECARGA ---
+        set _battery _battery + Battery_Gain
 
-  ask turtles
-      [
-        ifelse attend?
-          [ ;1 - if
-            set reward1 reward1 + 1
-            set reward (1 - (reward1 / ( ticks + 1 )))
+        if _battery >= 100 [
+          set _battery 100
+          set flight-clock 0
+        ]
 
-            ifelse (attendance <= overcrowding-threshold1)
-             [ ;2  -if
-                  move-to-empty-one-of bar-patches
-                  set _battery _battery + Battery_Gain
-                  if _battery > 100
-                    [
-                      set _battery 100
-                    ]
-                  set reward2 reward2 + 1
-                  set rewardefetivo ( 1 - (reward2 / ( ticks + 1 ) ) )
-              ]  ;2 -if
+        if _battery < 100 [
+          ;; Busca Reversa para alinhar o relógio à curva CSV
+          let target-battery _battery
+          let best-time 0
+          let min-diff 1000
+          let current-time-index 0
 
-              [ ;2 -else
-                move-to-empty-one-of home-patches
-              ] ;2 -else
+          foreach battery-data-list [ row ->
+            let val-in-table (item my-profile-index row) * Environmental_Stress
+            let diff abs (val-in-table - target-battery)
 
-          ] ;1 -if
-          [ ;1 -else
-            move-to-empty-one-of home-patches
-          ] ;1-else
+            if diff < min-diff [
+              set min-diff diff
+              set best-time current-time-index
+            ]
+            set current-time-index current-time-index + 1
+          ]
+          set flight-clock best-time
+        ]
+        ;; -------------------------
+
+        set reward2 reward2 + 1
+        set rewardefetivo (1 - (reward2 / (ticks + 1)))
       ]
-
-
-
-  set attendance count turtles-on bar-patches
-
-
-
-  set history fput (attendance) but-last history
-
-  set total lput (count turtles) total
-   ; criar serie temporal attendance
-
-  set working (count turtles - attendance)
-
-  set serie_working lput working serie_working
-
-  set time lput ticks time
-
-  set overcrowding-threshold1  (overcrowding-threshold / 100 * count turtles)
-
-  if not any? turtles
-  [
-    stop
+      [
+        ;; FALHA DO SISTEMA (BLOQUEIO TOTAL)
+        ;; A demanda excedeu a capacidade física. Ninguém carrega.
+        move-to-empty-one-of home-patches
+        ;; Nota: Como voltaram para casa, o flight-clock deles já subiu
+        ;; no update-battery-data-driven, acelerando a morte dos velhos.
+      ]
+    ]
+    [
+      ;; Drones que decidiram não ir (ou estão satisfeitos)
+      move-to-empty-one-of home-patches
+    ]
   ]
 
-  ;; advance the clock
+  ;; 6. Atualização de Variáveis Globais e Histórico
+  set attendance count turtles-on bar-patches
+  set history fput (attendance) but-last history
+  set total lput (count turtles) total
+  set working (count turtles - attendance)
+  set serie_working lput working serie_working
+  set time lput ticks time
+  set overcrowding-threshold1 (overcrowding-threshold / 100 * count turtles)
+
+  ;; Condição de parada: Fim da frota
+  if not any? turtles [ stop ]
+
   tick
+end
+
+;;;;;; NOVA PROCEDURE PARA ATUALIZAR BATERIA COM BASE NO CSV ;;;;;;
+to update-battery-data-driven
+  ask turtles [
+    ; Só consome bateria se NÃO estiver carregando (ou seja, se nao estiver no bar)
+    ; Ou se tentou ir ao bar mas estava cheio (attend? true mas nao conseguiu entrar)
+    let is-recharging? (patch-here != nobody and [pcolor] of patch-here = blue)
+
+    if not is-recharging? [
+      ; Incrementa o tempo de voo
+      set flight-clock flight-clock + 1
+
+      ; Verifica se o tempo estourou o limite da tabela
+      ifelse flight-clock >= max-flight-time [
+        set _battery 0
+      ] [
+        ; Busca na tabela: Linha = tempo, Coluna = perfil do drone
+        let current-row item flight-clock battery-data-list
+        let new-soc item my-profile-index current-row
+        ;set _battery new-soc
+        set _battery (new-soc * Environmental_Stress)
+      ]
+
+      ; Atualiza _drone_usage apenas para os graficos (diferenca do tick anterior)
+      ; (Opcional, pode remover se não usar nos plots)
+    ]
+
+    if _battery <= 0 [ die ]
+  ]
 end
 
 
@@ -309,16 +373,15 @@ to battery_level
         ;if
             [
               set attend? false
-              set color yellow
-              ;print("Falso")
+              ; CORRIGIDO: Se for laranja/vermelho por causa do perfil, mantem a cor original
+              ; set color yellow
+              ; (Podemos mudar o shape ou size para indicar status, para não perder a info visual do perfil)
             ]
         ;if
            _battery < P2_lowerlimit
             [
               set attend? true
-              set color red
-              ;print("Socorro")
-
+              ; set color red
             ]
           [
         ;else - Logica ElFarol Bar
@@ -327,51 +390,98 @@ to battery_level
             [
               set prediction predict-attendance best-strategy sublist history 0 memory-size
               set attend? (prediction <= overcrowding-threshold1)
-              set color white
-              ;print(who)
-              ;print(attend?)
-              ;print(prediction)
-              ;print(overcrowding-threshold1)
-              ;print("---------")
+              ; set color white
 
         update-strategies
         ]
       ] )
     ]
 end
+
+
+to draw-reference-curves
+  set-current-plot "Battery Profiles (Reference)"
+  clear-plot
+
+  ;; Cria as canetas temporárias
+  create-temporary-plot-pen "New_Profile"
+  set-plot-pen-color blue
+
+  create-temporary-plot-pen "Aged_Profile"
+  set-plot-pen-color orange
+
+  create-temporary-plot-pen "Heavy_Profile"
+  set-plot-pen-color red
+
+  let time-index 0
+
+  foreach battery-data-list [ row ->
+    ;; O formato da linha é: [Tempo, New, Aged, Heavy]
+    ;; Índices da lista:      0      1    2     3
+
+    ;; --- CORREÇÃO AQUI ---
+    let val-new item 1 row   ;; Coluna 1 = Bateria New
+    let val-aged item 2 row  ;; Coluna 2 = Bateria Aged
+    let val-heavy item 3 row ;; Coluna 3 = Bateria Heavy
+    ;; ---------------------
+
+    set-current-plot-pen "New_Profile"
+    plotxy time-index val-new
+
+    set-current-plot-pen "Aged_Profile"
+    plotxy time-index val-aged
+
+    set-current-plot-pen "Heavy_Profile"
+    plotxy time-index val-heavy
+
+    set time-index time-index + 1
+  ]
+end
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;;;;;CRIACAO REPORTERES;;;;;;;;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 to createreport
+  ;; Passa as variaveis do NetLogo para o Python
+  py:set "limiar" overcrowding-threshold
+  py:set "temposim" ticks
+  py:set "predictor" number-strategies
+  py:set "BG" Battery_Gain
+  py:set "Stress" Environmental_Stress
+  py:set "Drones" drones
+  py:set "police" Policy
+  py:set "memory" memory-size
+  py:set "Up" p2_upperlimit
+  py:set "Low" p2_lowerlimit
+  py:set "Het" Heterogeneity_%
 
-
-    py:set "limiar" overcrowding-threshold
-    py:set "temposim" ticks
-    py:set "predictor" number-strategies
-    py:set "BG" Battery_Gain
-    py:set "RC" Battery_consumption
-    py:set "Usage_randon" Battery_consumption_SD * 100
-    py:set "Drones" drones
-    py:set "police" policy
-    py:set "memory" memory-size
-    py:set "Up" p2_upperlimit
-    py:set "Low" p2_lowerlimit
-
-
-
+  ;; Cria a pasta automaticamente e gera o nome dos arquivos
   (py:run
+    "import os"
+    "import time"
+    "os.makedirs('resultstestes', exist_ok=True)" ;; <-- A MÁGICA QUE EVITA O ERRO ESTÁ AQUI
     "tick = str(time.time())"
-    "x = ('resultstestes/Micro_'+ 'Pol_' + str(police) + '_Drones_' + str(Drones) + '_Cons_' + str(RC) + '_Rand_' + str(Usage_randon) + '_Low_' + str(Low) + '_Lim_' + str(limiar) + '_Gain_' + str(BG) + '_UP_' + str(Up) + '_Mem_' + str(memory) + '_Pred_' + str(predictor) + '_TempoSIM_' + str(temposim) + '_#_'+ tick  + '.csv')"
-    "y = ('resultstestes/Macro_'+ 'Pol_' + str(police) + '_Drones_' + str(Drones) + '_Cons_' + str(RC) + '_Rand_' + str(Usage_randon) + '_Low_' + str(Low) + '_Lim_' + str(limiar) + '_Gain_' + str(BG) + '_UP_' + str(Up) + '_Mem_' + str(memory) + '_Pred_' + str(predictor) + '_TempoSIM_' + str(temposim) + '_#_'+ tick  + '.csv')"
+    "x = ('resultstestes/Micro_'+ 'Pol_' + str(police) + '_Het_' + str(Het) + '_Drones_' + str(Drones) + '_Stress_' + str(Stress) + '_Low_' + str(Low) + '_Lim_' + str(limiar) + '_Gain_' + str(BG) + '_UP_' + str(Up) + '_Mem_' + str(memory) + '_Pred_' + str(predictor) + '_TempoSIM_' + str(temposim) + '_#_'+ tick  + '.csv')"
+    "y = ('resultstestes/Macro_'+ 'Pol_' + str(police) + '_Het_' + str(Het) + '_Drones_' + str(Drones) + '_Stress_' + str(Stress) + '_Low_' + str(Low) + '_Lim_' + str(limiar) + '_Gain_' + str(BG) + '_UP_' + str(Up) + '_Mem_' + str(memory) + '_Pred_' + str(predictor) + '_TempoSIM_' + str(temposim) + '_#_'+ tick  + '.csv')"
    )
 
-    set feedbackcsv py:runresult "x"
-    set serietempcsv py:runresult "y"
+  set feedbackcsv py:runresult "x"
+  set serietempcsv py:runresult "y"
 
-  csv:to-file feedbackcsv [ (list who _battery reward rewardefetivo  ) ] of turtles
-  csv:to-file serietempcsv (list time serie_working total )
+  ;; Salva o arquivo MICRO (Agentes)
+  if file-exists? feedbackcsv [ file-delete feedbackcsv ]
+  let micro-header ["Who" "Profile" "Battery" "Reward" "RewardEfetivo"]
+  let micro-data [ (list who my-profile-index _battery reward rewardefetivo) ] of turtles
+  csv:to-file feedbackcsv (fput micro-header micro-data)
 
+  ;; Salva o arquivo MACRO (Tempo)
+  if file-exists? serietempcsv [ file-delete serietempcsv ]
+  let macro-header ["Time_Tick" "Working_Drones" "Total_Drones_Alive"]
+  let macro-data (map [ [t w d] -> (list t w d) ] time serie_working total)
+  csv:to-file serietempcsv (fput macro-header macro-data)
+
+  print "Relatórios exportados com sucesso para a pasta 'resultstestes'!"
 end
 
 
@@ -521,14 +631,14 @@ HORIZONTAL
 SLIDER
 320
 405
-517
+522
 438
-Battery_consumption
-Battery_consumption
-0
-20
-15.0
+Environmental_Stress
+Environmental_Stress
+0.5
 1
+0.9
+0.1
 1
 NIL
 HORIZONTAL
@@ -572,21 +682,11 @@ RECHARGE / BATTERY SWAPPING CONTROL
 
 TEXTBOX
 15
-330
+355
 320
-376
+401
 DRONE USAGE CONTROL
 20
-0.0
-1
-
-TEXTBOX
-10
-390
-250
-565
-Control of the quantity of energy (BC) used in each cicle.\n\n- Can be select a randomic value by each cicle per each drone
-18
 0.0
 1
 
@@ -599,7 +699,7 @@ Policy
 Policy
 0
 2
-0.0
+2.0
 1
 1
 NIL
@@ -711,7 +811,7 @@ p2_upperlimit
 p2_upperlimit
 0
 100
-70.0
+60.0
 10
 1
 NIL
@@ -735,11 +835,11 @@ HORIZONTAL
 PLOT
 1405
 270
-1645
-455
-_drone_usage
-NIL
-NIL
+1750
+565
+Battery Profiles (Reference)
+Tempo (Ticks)
+Bateria (%)
 0.0
 15.0
 0.0
@@ -748,9 +848,6 @@ true
 true
 "" ""
 PENS
-"Max _usg" 1.0 0 -2139308 true "" "plot max [_drone_usage] of turtles"
-"Usage" 1.0 0 -13345367 true "" "plot mean [_drone_usage] of turtles"
-"Min _usg" 1.0 0 -11085214 true "" "plot min [_drone_usage] of turtles"
 
 PLOT
 1295
@@ -985,21 +1082,6 @@ mean serie_working
 1
 11
 
-SLIDER
-280
-455
-517
-488
-Battery_Consumption_SD
-Battery_Consumption_SD
-0
-4
-0.1
-0.1
-1
-NIL
-HORIZONTAL
-
 PLOT
 1075
 265
@@ -1023,10 +1105,10 @@ PENS
 PLOT
 1075
 470
-1590
+1390
 780
 Rcharging Place Attendance
-Time
+Ticks
 Attendance
 0.0
 10.0
@@ -1038,6 +1120,51 @@ true
 PENS
 "default" 1.0 0 -16777216 true "" "plot  attendance\n"
 "pen-1" 1.0 0 -5298144 true "" "plot overcrowding-threshold1"
+
+TEXTBOX
+15
+400
+165
+501
+Environmental_Stress:\nMinimum: 0.5 (Worst envorimental Scenario. Half Battery)\nMaximum: 1.0 (Ideal Scenario: as lab courve)
+12
+0.0
+1
+
+PLOT
+1405
+575
+1710
+795
+Survival by Profile
+Ticks
+% per Profile
+0.0
+10.0
+0.0
+10.0
+true
+false
+"" ""
+PENS
+"New (Blue)" 1.0 0 -13345367 true "" "plot count turtles with [my-profile-index = 1]"
+"Aged (Orange)" 1.0 0 -955883 true "" "plot count turtles with [my-profile-index = 2]"
+"Heavy (Red)" 1.0 0 -2674135 true "" "plot count turtles with [my-profile-index = 3]"
+
+SLIDER
+330
+310
+507
+343
+Heterogeneity_%
+Heterogeneity_%
+0
+100
+37.0
+1
+1
+NIL
+HORIZONTAL
 
 @#$#@#$#@
 ## ACKNOWLEDGMENT

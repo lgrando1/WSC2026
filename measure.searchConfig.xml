@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<!DOCTYPE search SYSTEM "behaviorsearch.dtd">
+<search>
+    <bsearchVersionNumber>1,10</bsearchVersionNumber>
+    <modelInfo>
+        <modelFile>/home/leonardogrando/Desktop/Artigo 2026/Drone_2025 GIT.nlogo</modelFile>
+        <modelSetupCommands>setup</modelSetupCommands>
+        <modelStepCommands>go</modelStepCommands>
+        <modelStopCondition>not any? turtles</modelStopCondition>
+        <modelStepLimit>500</modelStepLimit>
+        <modelMetricReporter>count turtles</modelMetricReporter>
+        <modelMeasureIf>ticks = 500</modelMeasureIf>
+    </modelInfo>
+    <fitnessInfo>
+        <fitnessMinimized>false</fitnessMinimized>
+        <fitnessCollecting>AT_FINAL_STEP</fitnessCollecting>
+        <fitnessSamplingReplications>10</fitnessSamplingReplications>
+        <fitnessCombineReplications>MEAN</fitnessCombineReplications>
+    </fitnessInfo>
+    <searchSpace>
+        <paramSpec>["drones" 100]</paramSpec>
+        <paramSpec>["Policy" 2]</paramSpec>
+        <paramSpec>["Heterogeneity_%" 60]</paramSpec>
+        <paramSpec>["Environmental_Stress" 0.7]</paramSpec>
+        <paramSpec>["p2_lowerlimit" 15]</paramSpec>
+        <paramSpec>["p2_upperlimit" 80]</paramSpec>
+        <paramSpec>["Battery_Gain" 100]</paramSpec>
+        <paramSpec>["overcrowding-threshold" 30]</paramSpec>
+        <paramSpec>["memory-size" [2 1 9]]</paramSpec>
+        <paramSpec>["number-strategies" [2 1 9]]</paramSpec>
+    </searchSpace>
+    <searchMethod type="StandardGA">
+        <searchMethodParameter name="mutation-rate" value="0.03"/>
+        <searchMethodParameter name="population-size" value="50"/>
+        <searchMethodParameter name="crossover-rate" value="0.7"/>
+        <searchMethodParameter name="population-model" value="generational"/>
+        <searchMethodParameter name="tournament-size" value="3"/>
+    </searchMethod>
+    <chromosomeRepresentation type="GrayBinaryChromosome"/>
+    <caching>true</caching>
+    <evaluationLimit>300</evaluationLimit>
+    <bestCheckingNumReplications>0</bestCheckingNumReplications>
+</search>
