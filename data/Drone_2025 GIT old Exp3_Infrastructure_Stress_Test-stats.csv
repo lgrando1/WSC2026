@@ -1,0 +1,7 @@
+"BehaviorSpace results (NetLogo 6.4.0)","Stats version 2.0"
+"Drone_2025 GIT old.nlogo"
+"Exp3_Infrastructure_Stress_Test"
+"03/30/2026 20:02:14:405 -0300"
+"min-pxcor","max-pxcor","min-pycor","max-pycor"
+"-17","17","-17","17"
+"Policy","overcrowding-threshold","Virtualize_Station?","Environmental_Stress","Heterogeneity_%","memory-size","number-strategies","drones","Battery_Gain","Aged_Ratio_%","p2_upperlimit","p2_lowerlimit","[step]","(mean) ticks","(std) ticks","(mean) count turtles","(std) count turtles"
